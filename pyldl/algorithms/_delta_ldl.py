@@ -165,6 +165,7 @@ class ApxC_LDL(Delta_LDL):
     def train_step(self, *args, **kwargs):
         super().train_step(*args, **kwargs)
         self._lambda = ops.stop_gradient(self._l_up / (self._l_down + EPS))
+        self._l_up = ops.stop_gradient(self._l_up)
 
     def _before_train(self):
         self._lambda = 1.

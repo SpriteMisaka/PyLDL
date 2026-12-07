@@ -9,6 +9,7 @@ from pyldl.algorithms.base import BaseDeepLDL, BaseAdam
 EPS = np.finfo(np.float32).eps
 
 
+@keras.saving.register_keras_serializable()
 class LDL_DVS(BaseAdam, BaseDeepLDL):
     """:class:`LDL-DVS <pyldl.algorithms.LDL_DVS>` is proposed in paper :cite:`2026:lu`. 
     DVS refers to *divisiveness*.

@@ -376,6 +376,31 @@ def divisiveness_error(D, D_pred, pos, neg):
     return np.abs(psi(D) - psi(D_pred))
 
 
+@_register("D")
+@_reduction
+@_1d
+def worst_divisiveness_error(D, D_pred, pos, neg):
+    r"""Worst-case divisiveness error over all camp affiliations bounded by ``pos`` and ``neg``. It is defined as:
+
+    .. math::
+
+        \text{WDVSE}(\boldsymbol{u}, \boldsymbol{v}) = \max_{\boldsymbol{0} \le \boldsymbol{\rho} \le \bar{\boldsymbol{\rho}},\, \boldsymbol{0} \le \boldsymbol{\eta} \le \bar{\boldsymbol{\eta}}} \left\vert \psi_{\boldsymbol{\rho}, \boldsymbol{\eta}}(\boldsymbol{u}) - \psi_{\boldsymbol{\rho}, \boldsymbol{\eta}}(\boldsymbol{v}) \right\vert\text{,}
+
+    where :math:`\psi_{\boldsymbol{\rho}, \boldsymbol{\eta}}(\boldsymbol{q}) = \min(\boldsymbol{\rho}^\top \boldsymbol{q}, \boldsymbol{\eta}^\top \boldsymbol{q})` is the divisiveness used by ``divisiveness_error``, and :math:`\bar{\boldsymbol{\rho}}` and :math:`\bar{\boldsymbol{\eta}}` are ``pos`` and ``neg``. The maximum is evaluated exactly in closed form, without sampling.
+    """
+    pos, neg = np.asarray(pos, dtype=float), np.asarray(neg, dtype=float)
+    result = np.zeros(D.shape[0])
+    for Q, R in ((D_pred, D), (D, D_pred)):
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ratio = np.clip(np.where(Q > 0., R / Q, 1.), 0., 1.)
+        lam = np.concatenate([np.zeros((Q.shape[0], 1)), np.ones((Q.shape[0], 1)), ratio], axis=1)
+        excess = np.maximum(lam[..., None] * Q[:, None] - R[:, None], 0.)
+        for S, T in ((pos, neg), (neg, pos)):
+            value = (1. - lam) * (Q @ T)[:, None] + excess @ S
+            result = np.maximum(result, np.min(value, axis=1))
+    return result
+
+
 def _mean(D, D_pred, op, mode='macro'):
     if mode == 'macro':
         if len(D.shape) == 2:

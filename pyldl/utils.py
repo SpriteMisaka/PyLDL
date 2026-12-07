@@ -342,3 +342,30 @@ def regressor2ldl(regressor) -> BaseLDL:
             from sklearn.multioutput import MultiOutputRegressor
             return MultiOutputRegressor(regressor)
     return Reg2LDL()
+
+
+def _two_layer_model(self):
+    return self.get_2layer_model(self._n_features, self._n_outputs)
+
+
+def two_layer(algorithm):
+    r"""Create a variant of a deep algorithm whose default network is a two-layer softmax model.
+    The variant is registered for Keras serialization and exposed as ``pyldl.algorithms.<Name>_2Layer``, so it can be pickled, saved, and loaded in other processes.
+
+    :param algorithm: Deep algorithm class that uses the default network built by ``_get_default_model``.
+    :type algorithm: BaseDeep
+    :return: The two-layer variant named ``<Name>_2Layer``.
+    :rtype: BaseDeep
+    """
+    import keras
+    import pyldl.algorithms as module
+
+    name = f"{algorithm.__name__}_2Layer"
+    if name not in vars(module):
+        variant = type(name, (algorithm,), {
+            "__module__": module.__name__,
+            "__qualname__": name,
+            "_get_default_model": _two_layer_model,
+        })
+        setattr(module, name, keras.saving.register_keras_serializable(package="pyldl")(variant))
+    return vars(module)[name]

@@ -195,4 +195,11 @@ __all__ = _ldl__ + _le__ + _incomldl__ + _ldl4c__ + _ssg_ldl__ + _ldl_da__ + _gl
 
 
 from .base._lazy import lazy_module
-__getattr__ = lazy_module(_MODULE_MAP, __name__)
+_lazy_getattr = lazy_module(_MODULE_MAP, __name__)
+
+
+def __getattr__(name):
+    if name.endswith("_2Layer") and name[:-len("_2Layer")] in _MODULE_MAP:
+        from pyldl.utils import two_layer
+        return two_layer(_lazy_getattr(name[:-len("_2Layer")]))
+    return _lazy_getattr(name)

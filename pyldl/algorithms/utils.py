@@ -1,6 +1,8 @@
 from typing import Optional
 
-from functools import wraps, singledispatch
+from fractions import Fraction
+from functools import reduce, wraps, singledispatch
+from math import gcd
 
 import numpy as np
 
@@ -387,7 +389,7 @@ def proj(D: np.ndarray) -> np.ndarray:
     return np.maximum(D - theta[:, np.newaxis], 0)
 
 
-def locass_proj(D, k):
+def hamilton(D, k):
     a = D * k
     b = np.floor(a).astype(np.int64)
     remainder = a - b
@@ -395,6 +397,50 @@ def locass_proj(D, k):
     rank = np.argsort(np.argsort(-remainder, axis=1), axis=1)
     bonus = (rank < deficit[:, None]).astype(np.int64)
     return (b + bonus) / k
+
+
+def locass_proj(D, codebook):
+    positive = np.asarray(codebook)[np.asarray(codebook) > np.finfo(np.float32).eps]
+    if positive.size == 0:
+        return np.asarray(D).copy()
+    fractions = [Fraction(float(value)).limit_denominator(10000)
+                 for value in positive]
+    denominator = reduce(
+        lambda x, y: x * y // gcd(x, y),
+        (value.denominator for value in fractions), 1
+    )
+    if denominator > 10000:
+        return np.asarray(D).copy()
+    ticks = [value.numerator * (denominator // value.denominator)
+             for value in fractions]
+    delta = reduce(gcd, ticks) / denominator
+    k = int(np.round(1. / delta))
+    if k < 1 or k > 10000:
+        return np.asarray(D).copy()
+    return hamilton(D, k)
+
+
+def waterfill_proj(T: np.ndarray, L: np.ndarray, U: np.ndarray) -> np.ndarray:
+    r"""Project each row of a matrix onto the box-constrained probability simplex by water-filling.
+
+    The projection is :math:`\mathrm{clip}(\theta\boldsymbol{t}, \boldsymbol{l}, \boldsymbol{u})` with :math:`\theta` chosen so that it sums to one, which minimizes :math:`\text{KLD}(\boldsymbol{t}, \cdot)` over :math:`\{\boldsymbol{y} \in \Delta^{c-1} : \boldsymbol{l} \le \boldsymbol{y} \le \boldsymbol{u}\}`.
+
+    :param T: Input matrix with positive rows summing to one.
+    :type T: np.ndarray
+    :param L: Lower bounds.
+    :type L: np.ndarray
+    :param U: Upper bounds.
+    :type U: np.ndarray
+    :return: The projection onto the box-constrained probability simplex.
+    :rtype: np.ndarray
+    """
+    B = np.sort(np.concatenate([L / T, U / T], axis=-1), axis=-1)
+    S = np.clip(B[..., :, None] * T[..., None, :], L[..., None, :], U[..., None, :]).sum(-1)
+    k = np.argmax(S >= 1., axis=-1)[..., None]
+    b1, s1 = np.take_along_axis(B, k, -1), np.take_along_axis(S, k, -1)
+    b0, s0 = np.take_along_axis(B, np.maximum(k - 1, 0), -1), np.take_along_axis(S, np.maximum(k - 1, 0), -1)
+    theta = b1 - (s1 - 1.) * (b1 - b0) / np.where(s1 > s0, s1 - s0, 1.)
+    return np.clip(theta * T, L, U)
 
 
 def softmax(D: np.ndarray) -> np.ndarray:
@@ -407,6 +453,82 @@ def softmax(D: np.ndarray) -> np.ndarray:
     """
     from scipy.special import softmax as scipy_softmax
     return scipy_softmax(D, axis=1)
+
+
+def _sparsemax_threshold(X, axis=-1):
+    import keras.ops as ops
+    z_sorted = ops.flip(ops.sort(X, axis=axis), axis=axis)
+    z_cumsum = ops.cumsum(z_sorted, axis=axis)
+    c = X.shape[axis]
+    k = ops.cast(ops.arange(1, c + 1), dtype=X.dtype)
+    shape = [1] * len(X.shape)
+    shape[axis] = -1
+    k = ops.reshape(k, shape)
+    condition = z_sorted > (z_cumsum - 1.0) / k
+    rho = ops.sum(ops.cast(condition, dtype=X.dtype), axis=axis, keepdims=True)
+    tau = (ops.sum(z_sorted * ops.cast(condition, X.dtype), axis=axis, keepdims=True) - 1.0) / rho
+    return tau
+
+
+def sparsemax(X, axis=-1):
+    import keras.ops as ops
+
+    @ops.custom_gradient
+    def apply(X):
+        tau = ops.stop_gradient(_sparsemax_threshold(X, axis=axis))
+        Y = ops.relu(X - tau)
+
+        def grad_fn(*args, upstream=None):
+            dY = args[-1] if upstream is None else upstream
+            supp = ops.cast(Y > 0, dtype=dY.dtype)
+            supp_sum = ops.sum(supp, axis=axis, keepdims=True)
+            q = ops.sum(dY * supp, axis=axis, keepdims=True) / (supp_sum + 1e-12)
+            return (dY - q) * supp
+
+        return Y, grad_fn
+
+    return apply(X)
+
+
+def _entmax15_threshold(X, axis=-1, n_iter=50):
+    import keras.ops as ops
+    max_val = ops.max(X, axis=axis, keepdims=True)
+    X_shifted = X - max_val
+    tau_lo = ops.min(X_shifted, axis=axis, keepdims=True) - 1.0
+    tau_hi = ops.max(X_shifted, axis=axis, keepdims=True)
+
+    def f(tau):
+        p = ops.relu((X_shifted - tau) / 2.0)
+        return ops.sum(ops.square(p), axis=axis, keepdims=True) - 1.0
+
+    for _ in range(n_iter):
+        tau_mid = (tau_lo + tau_hi) / 2.0
+        f_mid = f(tau_mid)
+        tau_lo = ops.where(f_mid > 0, tau_mid, tau_lo)
+        tau_hi = ops.where(f_mid > 0, tau_hi, tau_mid)
+
+    return (tau_lo + tau_hi) / 2.0, X_shifted
+
+
+def entmax15(X, axis=-1):
+    import keras.ops as ops
+
+    @ops.custom_gradient
+    def apply(X):
+        tau, X_shifted = _entmax15_threshold(X, axis=axis)
+        tau = ops.stop_gradient(tau)
+        s = ops.relu((X_shifted - tau) / 2.0)
+        Y = ops.square(s)
+
+        def grad_fn(*args, upstream=None):
+            dY = args[-1] if upstream is None else upstream
+            s_sum = ops.sum(s, axis=axis, keepdims=True)
+            q = ops.sum(dY * s, axis=axis, keepdims=True) / (s_sum + 1e-12)
+            return (dY - q) * s
+
+        return Y, grad_fn
+
+    return apply(X)
 
 
 def shannon_entropy(D: np.ndarray):

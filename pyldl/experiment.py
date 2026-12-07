@@ -9,9 +9,10 @@ _DVS_PRESETS = {
     "emotion6": ([0., 0., 1., 0., 0., 1., 0.], [1., 1., 0., 1., 1., 0., 0.]),
     "SBU_3DFE": ([1., 0., 0., 0., 0., 1.], [0., 1., 1., 1., 1., 0.]),
     **dict.fromkeys(["Twitter", "Flickr"], ([0., 1., 0., 1., 0., 1., 0., 0.], [1., 0., 0., 0., 1., 0., 1., 1.])),
-    "Music": ([1., 0., 1., 0., 1., 1., 1., .5, .5], [0., 1., 0., 1., 0., 0., 0., .5, .5]),
+    "Music": ([1., 0., 1., 0., 1., 1., 1., 0., 0.], [0., 1., 0., 1., 0., 0., 0., 0., 0.]),
     "Painting": ([1., 0., 0., 1., 0., 1., 0., 0.], [0., 1., 0., 0., 1., 0., 1., 1.]),
-    **dict.fromkeys(["M2B", "fbp5500", "SCUT_FBP", "Movie"], ([0., .25, .5, .75, 1.], [1., .75, .5, .25, 0.])),
+    "Ren_Cecps": ([0., 0., 1., 0., 1., 1., 0., 0.], [1., 1., 0., 1., 0., 0., 1., 0.]),
+    **dict.fromkeys(["M2B", "fbp5500", "SCUT_FBP", "Movie"], ([0., 0., 0., 1., 1.], [1., 1., 0., 0., 0.])),
 }
 
 
@@ -58,7 +59,7 @@ def _resolve_dataset_extra_args(extra_args, dataset, algorithm, postprocessor, m
                 del resolved[name]
     if dataset in _DVS_PRESETS and (
         _is(algorithm, "_ldl_dvs", "LDL_DVS") or _is(postprocessor, "_divo", "DivO")
-        or any(getattr(metric, "__name__", metric) == "divisiveness_error" for metric in metrics)
+        or any(str(getattr(metric, "__name__", metric)).endswith("divisiveness_error") for metric in metrics)
     ):
         for name, value in zip(("pos", "neg"), _DVS_PRESETS[dataset]):
             resolved.setdefault(name, np.array(value, dtype=np.float32))
@@ -153,8 +154,11 @@ def _postprocessor_str(postprocessor):
         name = getattr(postprocessor, "__name__", postprocessor.__class__.__name__)
         return f"_{name}"
     from pyldl.algorithms._divo import DivO
+    from pyldl.algorithms._dopp import DOPP
     if isinstance(postprocessor, DivO):
-        return "_DivO"
+        return "_DivO" if postprocessor.mode == 'atm' else f"_DivO_{postprocessor.mode}"
+    if isinstance(postprocessor, DOPP):
+        return "_DOPP"
 
 
 def _wrap_predict(model, postprocessor):
@@ -214,6 +218,22 @@ def _fit_with_extra_args(model, X, D, fit_args, extra_args):
                 del model._calculate_validation_scores
 
 
+def _load_model(algorithm, loader, file, init_args):
+    if not _is(algorithm, "_ldl_dvs", "LDL_DVS"):
+        return loader.load(file)
+    import keras
+
+    defaults = {name: init_args[name] for name in ("pos", "neg") if name in init_args}
+
+    class _DVSLoader:
+        @staticmethod
+        def from_config(config):
+            return algorithm.from_config({**defaults, **config})
+
+    with keras.saving.custom_object_scope({"Custom>LDL_DVS": _DVSLoader}):
+        return loader.load(file)
+
+
 def _run_fold(
     X, D, train_index, test_index, repeat, fold,
     algorithm, alg_init_args, alg_fit_args, preprocessor, postprocessor,
@@ -227,7 +247,8 @@ def _run_fold(
     loader = algorithm
     if postprocessor is not None and not callable(postprocessor) and not isinstance(postprocessor, list):
         from pyldl.algorithms._divo import DivO
-        if isinstance(postprocessor, DivO):
+        from pyldl.algorithms._dopp import DOPP
+        if isinstance(postprocessor, (DivO, DOPP)):
             loader = type(postprocessor)
 
     model_exists = model_path is not None and any(
@@ -235,7 +256,9 @@ def _run_fold(
         for suffix in (".pkl", ".keras")
     )
     if load_models and model_exists:
-        model = loader.load(model_path)
+        model = _load_model(algorithm, loader, model_path, {
+            **_resolve_extra_args(algorithm, extra_args), **alg_init_args,
+        })
         if loader is not algorithm:
             postprocessor = None
     else:
@@ -244,7 +267,9 @@ def _run_fold(
             for suffix in (".pkl", ".keras")
         )
         if load_models and base_model_exists:
-            model = algorithm.load(base_model_path)
+            model = _load_model(algorithm, algorithm, base_model_path, {
+                **_resolve_extra_args(algorithm, extra_args), **alg_init_args,
+            })
         else:
             model = algorithm(**{
                 **_resolve_extra_args(algorithm, extra_args),
@@ -312,7 +337,8 @@ def run(
                         post_fit_args = {}
                         if postprocessor is not None and not callable(postprocessor) and not isinstance(postprocessor, list):
                             from pyldl.algorithms._divo import DivO
-                            if isinstance(postprocessor, DivO):
+                            from pyldl.algorithms._dopp import DOPP
+                            if isinstance(postprocessor, (DivO, DOPP)):
                                 post_fit_args = _resolve_fit_args(type(postprocessor), fit_args)
                         if len(alg_init_args) > 0:
                             init_str = "_".join([f"{k}={v}" for k, v in alg_init_args.items()])
