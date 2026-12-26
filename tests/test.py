@@ -9,6 +9,10 @@ from pyldl.metrics import kl_divergence, worst_kl_divergence
 
 from pyldl.algorithms import *
 
+import numpy as np
+from pyldl.metrics import wasserstein_ld,wasserstein_1d,score
+
+
 
 class Test(unittest.TestCase):
 
