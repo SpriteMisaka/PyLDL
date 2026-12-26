@@ -574,3 +574,118 @@ def score(target: np.ndarray, pred: np.ndarray,
         metrics = DEFAULT_METRICS
     scores = tuple((eval(i)(target, pred) if isinstance(i, str) else i(target, pred) for i in metrics))
     return dict(zip(metrics, scores)) if return_dict else scores
+
+
+
+
+
+# NEW CONTRIBUTION: Wasserstein metric
+def validate_p(p):
+    p = float(p)
+    if not np.isfinite(p) or p<1:
+        raise ValueError(f"p must be finite number >=1, p={p} is invalid")
+    return p
+
+
+
+def prepare_measure(values,weights,name):
+    values = np.asarray(values,dtype=float)
+    # in case of wasserstein_nd(...) implementation
+    #if values.shape[0]==0:
+    #   raise ValueError(f"{name}: empty input")
+
+    if values.ndim != 1 or values.size==0:
+        raise ValueError(f"{name}: empty or non-1D input")
+    
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{name}: All values must be finite")
+    
+    if weights is None:
+        weights = np.full(values.shape[0],1.0/values.shape[0])
+    else:
+        weights = np.asarray(weights,dtype=float)
+        if weights.ndim!=1 or weights.shape[0]!=values.shape[0]:
+            raise ValueError(f"{name}: weights must have shape {values.shape[0]}")
+
+        if np.any(weights < 0) or not np.all(np.isfinite(weights)):
+            raise ValueError(f"{name}: weights must be finite and non-negative")
+
+        total = weights.sum()
+        if total<=0:
+            raise ValueError(f"{name}: weights must have a positive sum")
+        weights = weights/total
+
+    return values, weights
+
+
+
+
+def wasserstein_1d(u_values,v_values,u_weights=None,v_weights=None,p=1.0):
+    p = validate_p(p)
+    u, u_weight = prepare_measure(u_values,u_weights,"u")
+    v, v_weight = prepare_measure(v_values,v_weights,"v")
+
+    if u.ndim != 1 or v.ndim != 1:
+        raise ValueError("wasserstein_1d needs 1D inputs, use wasserstein_nd instead")
+
+    iu,iv = np.argsort(u,kind="stable"), np.argsort(v,kind="stable")
+    u, u_weight = u[iu], u_weight[iu]
+    v, v_weight = v[iv], v_weight[iv]
+
+    cu = np.cumsum(u_weight)
+    cv = np.cumsum(v_weight)
+    cu[-1]=cv[-1]=1.0
+
+    t = np.concatenate(([0.0], np.sort(np.concatenate((cu,cv)))))
+    t1 = t[:-1]
+    t2 = t[1:]
+    mid = (t1+t2)/2
+
+    dt = np.diff(t)
+
+    qu = u[np.minimum(np.searchsorted(cu,mid,side="left"),len(u)-1)]
+    qv = v[np.minimum(np.searchsorted(cv,mid,side="left"),len(v)-1)]
+
+    return float(np.sum(dt*np.abs(qu-qv)**p)**(1.0/p))
+
+
+
+@_register("D")
+def wasserstein_ld(D,D_pred,p=1,label_positions=None,return_per_sample=False):
+
+    p_val = validate_p(p)
+    D_arr = np.asarray(D,dtype=float)
+    D_pred_arr = np.asarray(D_pred,dtype=float)
+
+    if D_arr.ndim != 2 or D_pred_arr.ndim != 2:
+        raise ValueError("D and D_pred must be 2D arrays")
+    if D_arr.shape != D_pred_arr.shape:
+        raise ValueError("D and D_pred must be the same shape")
+    if D_arr.shape[0]==0 or D_arr.shape[1]==0:
+        raise ValueError("D and D_pred must be non-empty")
+    if not(np.all(np.isfinite(D_arr)) and np.all(np.isfinite(D_pred_arr))):
+        raise ValueError("D and D_pred must contain only finite numbers")
+
+    n_samples,n_labels = D_arr.shape
+    if label_positions is None:
+        positions = np.arange(n_labels,dtype=float)
+    else:
+        positions = np.asarray(label_positions,dtype=float)
+        if positions.shape != (n_labels,):
+            raise ValueError("label_positions must have shape (L,)")
+        if not np.all(np.isfinite(positions)):
+            raise ValueError("label_positions must contain only finite numbers")
+
+    per_sample = np.empty(n_samples,dtype=float)
+    for i in range(n_samples):
+        per_sample[i] = wasserstein_1d(
+            positions,
+            positions,
+            u_weights=D_arr[i],
+            v_weights=D_pred_arr[i],
+            p=p_val
+        )
+
+    if return_per_sample:
+        return per_sample
+    return float(np.mean(per_sample))
