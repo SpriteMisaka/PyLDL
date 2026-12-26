@@ -38,3 +38,31 @@ class Test(unittest.TestCase):
                 f'{method.__class__.__name__} on the artificial dataset: {results.mean()}'
             )
             self.assertLess(results.mean(), worst_kl)
+
+
+
+# NEW CONTRIBUTION
+class TestWasserstein(unittest.TestCase):
+
+    def test_wasserstein_ld_and_1d(self):
+        D = np.array([
+            [1.0,0.0,0.0],
+            [0.0,1.0,0.0],
+        ])
+
+        D_pred = np.array([
+            [0.0,1.0,0.0],
+            [0.0,1.0,0.0],
+        ])
+
+        dist_1d = wasserstein_1d([0.0,1.0,2.0],[0.0,1.0,2.0],D[0],D_pred[0],p=1)
+        per_sample = wasserstein_ld(D,D_pred,p=1,return_per_sample=True)
+        mean_dist = wasserstein_ld(D,D_pred,p=1,return_per_sample=False)
+
+        self.assertAlmostEqual(dist_1d,1.0)
+        self.assertTrue(np.allclose(per_sample,[1.0,0.0]))
+        self.assertAlmostEqual(mean_dist,0.5)
+
+        scored = score(D,D_pred,metrics=["wasserstein_ld"])
+        self.assertAlmostEqual(scored[0],0.5)
+
