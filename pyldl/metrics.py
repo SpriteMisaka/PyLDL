@@ -551,33 +551,6 @@ def worst_kl_divergence(D: np.ndarray):
     ) / alpha_sum
 
 
-_TYPES = "DLGY"
-_GROUPED = {p: [[], []] for p in _TYPES}
-for name, (prefix, larger) in _METRIC_REGISTRY.items():
-    _GROUPED[prefix][1 if larger else 0].append(name)
-
-for prefix, (smaller, larger) in _GROUPED.items():
-    globals()[f"{prefix}_METRICS_THE_SMALLER_THE_BETTER"] = tuple(smaller)
-    globals()[f"{prefix}_METRICS_THE_LARGER_THE_BETTER"] = tuple(larger)
-    globals()[f"{prefix}_METRICS"] = tuple(smaller + larger)
-
-THE_SMALLER_THE_BETTER = tuple(chain.from_iterable(_GROUPED[p][0] for p in _TYPES))
-THE_LARGER_THE_BETTER = tuple(chain.from_iterable(_GROUPED[p][1] for p in _TYPES))
-
-NAME_TO_TYPE = {name: prefix for name, (prefix, _) in _METRIC_REGISTRY.items()}
-
-
-def score(target: np.ndarray, pred: np.ndarray,
-          metrics: Optional[list] = None, return_dict: bool = False):
-    r"""Evaluate one or more metrics for targets and predictions."""
-    if metrics is None:
-        metrics = DEFAULT_METRICS
-    scores = tuple((eval(i)(target, pred) if isinstance(i, str) else i(target, pred) for i in metrics))
-    return dict(zip(metrics, scores)) if return_dict else scores
-
-
-
-
 
 # NEW CONTRIBUTION: Wasserstein metric
 def validate_p(p):
@@ -610,10 +583,16 @@ def prepare_measure(values,weights,name):
         if np.any(weights < 0) or not np.all(np.isfinite(weights)):
             raise ValueError(f"{name}: weights must be finite and non-negative")
 
-        total = weights.sum()
-        if total<=0:
+
+        max_w = np.max(weights)
+        if max_w<=0:
             raise ValueError(f"{name}: weights must have a positive sum")
-        weights = weights/total
+
+        scaled_w = weights / max_w
+        total_scaled = np.sum(scaled_w)
+        if not np.isfinite(total_scaled) or total_scaled<=0:
+            raise ValueError(f"{name}: weights must have a positive sum")
+        weights = scaled_w / total_scaled
 
     return values, weights
 
@@ -646,7 +625,12 @@ def wasserstein_1d(u_values,v_values,u_weights=None,v_weights=None,p=1.0):
     qu = u[np.minimum(np.searchsorted(cu,mid,side="left"),len(u)-1)]
     qv = v[np.minimum(np.searchsorted(cv,mid,side="left"),len(v)-1)]
 
-    return float(np.sum(dt*np.abs(qu-qv)**p)**(1.0/p))
+    diff = np.abs(qu-qv)
+    max_diff = np.max(diff)
+    if max_diff == 0.0:
+        return 0.0
+    scaled_diff = diff / max_diff
+    return float(max_diff*np.sum(dt*(scaled_diff**p))**(1.0/p))
 
 
 
@@ -689,3 +673,36 @@ def wasserstein_ld(D,D_pred,p=1,label_positions=None,return_per_sample=False):
     if return_per_sample:
         return per_sample
     return float(np.mean(per_sample))
+
+
+
+
+
+
+_TYPES = "DLGY"
+_GROUPED = {p: [[], []] for p in _TYPES}
+for name, (prefix, larger) in _METRIC_REGISTRY.items():
+    _GROUPED[prefix][1 if larger else 0].append(name)
+
+for prefix, (smaller, larger) in _GROUPED.items():
+    globals()[f"{prefix}_METRICS_THE_SMALLER_THE_BETTER"] = tuple(smaller)
+    globals()[f"{prefix}_METRICS_THE_LARGER_THE_BETTER"] = tuple(larger)
+    globals()[f"{prefix}_METRICS"] = tuple(smaller + larger)
+
+THE_SMALLER_THE_BETTER = tuple(chain.from_iterable(_GROUPED[p][0] for p in _TYPES))
+THE_LARGER_THE_BETTER = tuple(chain.from_iterable(_GROUPED[p][1] for p in _TYPES))
+
+NAME_TO_TYPE = {name: prefix for name, (prefix, _) in _METRIC_REGISTRY.items()}
+
+
+def score(target: np.ndarray, pred: np.ndarray,
+          metrics: Optional[list] = None, return_dict: bool = False):
+    r"""Evaluate one or more metrics for targets and predictions."""
+    if metrics is None:
+        metrics = DEFAULT_METRICS
+    scores = tuple((eval(i)(target, pred) if isinstance(i, str) else i(target, pred) for i in metrics))
+    return dict(zip(metrics, scores)) if return_dict else scores
+
+
+
+
